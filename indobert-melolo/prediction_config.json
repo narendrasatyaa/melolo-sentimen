@@ -1,0 +1,9 @@
+{
+    "model_name": "indobenchmark/indobert-base-p1",
+    "max_length": 128,
+    "threshold": 0.9,
+    "labels": {
+        "0": "Negatif",
+        "1": "Positif"
+    }
+}
