@@ -53,8 +53,9 @@ def clean_text(text):
 # --- LOAD MODEL ---
 @st.cache_resource
 def load_model():
-    tokenizer = AutoTokenizer.from_pretrained(MODEL_DIR, local_files_only=True)
-    model = AutoModelForSequenceClassification.from_pretrained(MODEL_DIR, local_files_only=True)
+    model_name = "narendrasatyaa/sentimen-melolo"
+    tokenizer = AutoTokenizer.from_pretrained(model_name)
+    model = AutoModelForSequenceClassification.from_pretrained(model_name)
     model.to(DEVICE)
     model.eval()
     return tokenizer, model
