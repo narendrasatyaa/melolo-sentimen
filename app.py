@@ -1,97 +1,118 @@
-
-import json
-import torch
 import streamlit as st
+import torch
+import re
+# import emoji
 from transformers import AutoTokenizer, AutoModelForSequenceClassification
 
-# Konfigurasi halaman
+# Konfigurasi Halaman
 st.set_page_config(
     page_title="Analisis Sentimen Melolo",
-    page_icon="",
+    page_icon="🎬",
     layout="centered"
 )
 
-# Konfigurasi model
-MODEL_DIR = "indobert-melolo"
+# Konfigurasi Model
+MODEL_DIR = "indobert-melolo" 
+MAX_LENGTH = 128
 
-with open(f"{MODEL_DIR}/prediction_config.json", "r") as file:
-    config = json.load(file)
-
-MAX_LENGTH = config["max_length"]
-THRESHOLD = config["threshold"]
-
-# Pilih device
-if torch.backends.mps.is_available():
-    DEVICE = torch.device("mps")
-elif torch.cuda.is_available():
+# Pilih Device (GPU jika ada, CPU jika tidak)
+if torch.cuda.is_available():
     DEVICE = torch.device("cuda")
 else:
     DEVICE = torch.device("cpu")
 
+# --- PREPROCESSING (Sama dengan yang di Colab) ---
+kamus_alay = {
+    'gk':'tidak','gak':'tidak','ga':'tidak','g':'tidak','nggak':'tidak','enggak':'tidak',
+    'bgt':'banget','bngt':'banget','bnyk':'banyak','byk':'banyak','bnyak':'banyak',
+    'apk':'aplikasi','jd':'jadi','sdh':'sudah','udh':'sudah','dah':'sudah',
+    'blm':'belum','judol':'judi online','pinjol':'pinjaman online',
+    'iklannya':'iklan','iklanya':'iklan','gajelas':'tidak jelas','gx':'tidak','tdk':'tidak',
+    'aja':'saja','aj':'saja','sm':'sama','sma':'sama','kyk':'seperti','kek':'seperti',
+    'bikin':'membuat','buat':'untuk','biar':'supaya','skrng':'sekarang','skrg':'sekarang',
+    'krn':'karena','karna':'karena','tp':'tapi','tpi':'tapi','dg':'dengan','dgn':'dengan',
+    'yg':'yang','utk':'untuk','bs':'bisa','jg':'juga','klo':'kalau','kalo':'kalau',
+    'rb':'ribu','hr':'hari','bln':'bulan','thn':'tahun'
+}
 
+def clean_text(text):
+    text = str(text).lower()
+    text = re.sub(r'http\S+|www\S+', ' ', text)
+    text = re.sub(r'@\w+|#\w+', ' ', text)
+    
+    # Trik hapus emoji & karakter non-ASCII tanpa library 'emoji'
+    text = text.encode('ascii', 'ignore').decode('ascii') 
+    
+    text = re.sub(r'\d+', ' ', text)
+    text = re.sub(r'[^\w\s]', ' ', text)
+    text = re.sub(r'\s+', ' ', text).strip()
+    tokens = [kamus_alay.get(w, w) for w in text.split()]
+    return ' '.join(tokens)
+
+
+# --- LOAD MODEL ---
 @st.cache_resource
 def load_model():
-    tokenizer = AutoTokenizer.from_pretrained(
-        MODEL_DIR,
-        local_files_only=True
-    )
-
-    model = AutoModelForSequenceClassification.from_pretrained(
-        MODEL_DIR,
-        local_files_only=True
-    )
-
+    tokenizer = AutoTokenizer.from_pretrained(MODEL_DIR, local_files_only=True)
+    model = AutoModelForSequenceClassification.from_pretrained(MODEL_DIR, local_files_only=True)
     model.to(DEVICE)
     model.eval()
-
     return tokenizer, model
-
 
 tokenizer, model = load_model()
 
-
+# --- FUNGSI PREDIKSI 3 KELAS ---
 def predict_sentiment(text):
+    # 1. Preprocessing
+    cleaned_text = clean_text(text)
+
+    # 2. Tokenisasi
     inputs = tokenizer(
-        text,
+        cleaned_text,
         return_tensors="pt",
         truncation=True,
         padding="max_length",
         max_length=MAX_LENGTH
     )
-
     inputs = {key: value.to(DEVICE) for key, value in inputs.items()}
 
+    # 3. Inferensi
     with torch.no_grad():
         outputs = model(**inputs)
+        # Hitung probabilitas dengan Softmax untuk 3 kelas
         probabilities = torch.softmax(outputs.logits, dim=1)[0]
 
-    positive_probability = probabilities[1].item()
+    # 4. Ambil probabilitas tiap kelas
+    neg_prob = probabilities[0].item()
+    net_prob = probabilities[1].item()
+    pos_prob = probabilities[2].item()
 
-    if positive_probability >= THRESHOLD:
-        sentiment = "Positif"
-        confidence = positive_probability
-    else:
+    # 5. Tentukan kelas dengan probabilitas tertinggi
+    max_prob = max(neg_prob, net_prob, pos_prob)
+    
+    if max_prob == neg_prob:
         sentiment = "Negatif"
-        confidence = 1 - positive_probability
+    elif max_prob == net_prob:
+        sentiment = "Netral"
+    else:
+        sentiment = "Positif"
 
     return {
         "sentiment": sentiment,
-        "confidence": confidence,
-        "negative_probability": probabilities[0].item(),
-        "positive_probability": positive_probability
+        "confidence": max_prob,
+        "neg_prob": neg_prob,
+        "net_prob": net_prob,
+        "pos_prob": pos_prob,
+        "cleaned_text": cleaned_text
     }
 
-
-# Tampilan aplikasi
-st.title("Analisis Sentimen Ulasan Melolo")
-st.write(
-    "Masukkan ulasan pengguna aplikasi Melolo "
-    "untuk mengetahui sentimennya."
-)
+# --- TAMPILAN APLIKASI ---
+st.title("🎬 Analisis Sentimen Ulasan Melolo")
+st.write("Masukkan ulasan pengguna aplikasi Melolo untuk mengetahui sentimennya (Negatif, Netral, atau Positif).")
 
 review = st.text_area(
     "Teks Ulasan",
-    placeholder="Contoh: Aplikasi ini sangat bagus dan ceritanya menarik...",
+    placeholder="Contoh: Banyak iklan judol bikin males nonton...",
     height=150
 )
 
@@ -105,23 +126,27 @@ if st.button("Analisis Sentimen", type="primary", use_container_width=True):
         st.divider()
         st.subheader("Hasil Analisis")
 
+        # Tampilan Hasil Utama
         if result["sentiment"] == "Positif":
-            st.success("Sentimen: Positif")
+            st.success(f"Sentimen: **{result['sentiment']}**")
+        elif result["sentiment"] == "Netral":
+            st.info(f"Sentimen: **{result['sentiment']}**")
         else:
-            st.error("Sentimen: Negatif")
+            st.error(f"Sentimen: **{result['sentiment']}**")
 
-        st.metric(
-            "Confidence Score",
-            f'{result["confidence"] * 100:.2f}%'
-        )
+        st.metric("Tingkat Keyakinan (Confidence)", f"{result['confidence'] * 100:.2f}%")
 
+        # Detail Probabilitas
         st.write("**Probabilitas masing-masing kelas:**")
-        st.write(
-            f'Negatif: {result["negative_probability"] * 100:.2f}%'
-        )
-        st.progress(result["negative_probability"])
+        
+        st.write(f"Negatif: {result['neg_prob'] * 100:.2f}%")
+        st.progress(result['neg_prob'])
 
-        st.write(
-            f'Positif: {result["positive_probability"] * 100:.2f}%'
-        )
-        st.progress(result["positive_probability"])
+        st.write(f"Netral: {result['net_prob'] * 100:.2f}%")
+        st.progress(result['net_prob'])
+
+        st.write(f"Positif: {result['pos_prob'] * 100:.2f}%")
+        st.progress(result['pos_prob'])
+
+        with st.expander("Lihat teks setelah preprocessing"):
+            st.code(result["cleaned_text"], language="text")
